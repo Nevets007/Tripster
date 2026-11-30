@@ -79,9 +79,9 @@ header{position:relative;z-index:1001;background:var(--green);color:#fff;padding
 @keyframes pulse{to{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.st i{animation:none}}
 .tools{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:6px 0 8px}
-.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 14px;scrollbar-width:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:2px 14px}
 .chips::-webkit-scrollbar{display:none}
-.chip{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:2px solid var(--line);background:var(--card);font-weight:600;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.chip{flex:none;min-height:38px;padding:0 12px;border-radius:20px;border:2px solid var(--line);background:var(--card);font-weight:600;display:flex;align-items:center;gap:8px;white-space:nowrap}
 .chip span{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
 .chip.on{background:var(--green);border-color:var(--green);color:#fff}
 .chip.on span{color:#d6efe4}
