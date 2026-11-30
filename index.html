@@ -150,6 +150,9 @@ header{position:relative;z-index:1001;background:var(--green);color:#fff;padding
 .vrm{flex:none;min-height:36px;padding:0 12px;border-radius:18px;border:2px solid var(--line);background:none;font-weight:700;font-size:14px}
 .pv{display:block;min-height:40px;padding:0 16px;border-radius:20px;border:0;background:#0a6b4b;color:#fff;font:800 14px Overpass,system-ui,sans-serif;margin:2px 0;cursor:pointer}
 .pvh{display:block;font-weight:800;margin:0 0 6px}
+.pvr{display:flex;flex-direction:column;gap:6px;margin:0 0 6px;font-size:13px;color:#596463}
+.pv.pvt{background:#1f4fa8}
+.tt.tr{border-color:#1f4fa8}
 .vpin{width:22px;height:22px;background:#fff;border:4px solid #1f4fa8;border-radius:4px;transform:rotate(45deg);box-shadow:0 2px 6px rgba(0,0,0,.35);cursor:grab}
 @media (min-width:900px){
   #app{display:grid;grid-template-columns:430px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -174,7 +177,7 @@ header{position:relative;z-index:1001;background:var(--green);color:#fff;padding
       <div id="vias" class="vias" hidden></div>
       <button type="button" id="swap" class="swap" aria-label="Swap start and destination"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v17M4 7l4-4 4 4M16 21V4M12 17l4 4 4-4"/></svg></button>
       <div class="fld"><span class="dot b"></span><input id="to" placeholder="Where to?" aria-label="Destination" enterkeyhint="go"><ul id="toS" class="sugg" hidden></ul></div>
-      <button type="button" id="addVia" class="addv">+ Add a stop to route through</button>
+      <button type="button" id="addVia" class="addv">+ Add a stop or road (like I-84)</button>
       <button class="go" type="submit">Find turnoffs</button>
     </form>
   </header>
@@ -353,7 +356,19 @@ map.on('dragstart',()=>{if(S.live){S.follow=false;$('#recenter').hidden=false}})
 map.on('click',e=>{if(!S.M||S.live)return;const {lat,lng}=e.latlng,d=document.createElement('div'),b=document.createElement('button');
   b.type='button';b.className='pv';b.textContent='Route through here';
   b.onclick=()=>{map.closePopup();const v={lat,lon:lng,label:'Selected point'};insertVia(v);afterVias();revLabel(lat,lng).then(l=>{v.label=l;saveVias();renderVias();renderSum();renderList()})};
-  d.append(b);L.popup({closeButton:false,offset:[0,-4]}).setLatLng(e.latlng).setContent(d).openOn(map)});
+  const rs=document.createElement('div');rs.className='pvr';rs.textContent='Looking for roads here…';
+  d.append(rs,b);const pop=L.popup({closeButton:false,offset:[0,-4]}).setLatLng(e.latlng).setContent(d).openOn(map);
+  const z=map.getZoom(),mpp=40075016*Math.cos(lat*RAD)/Math.pow(2,z+8),rad=Math.round(Math.min(3000,Math.max(40,mpp*18))),cls=z<10?'motorway|trunk|primary':'motorway|trunk|primary|secondary|tertiary';
+  overpass(`[out:json][timeout:15];way(around:${rad},${lat.toFixed(5)},${lng.toFixed(5)})[highway~"^(${cls})$"][ref];out tags;`,Math.floor(Math.random()*3)).then(j=>{
+    const rank={motorway:0,trunk:1,primary:2,secondary:3,tertiary:4},seen=new Map();
+    for(const w of j.elements||[])for(const t of String(w.tags.ref).split(';')){const r=t.trim().toUpperCase().replace(/[ -]+/,' '),k=rank[w.tags.highway]??5;if(r&&(!seen.has(r)||seen.get(r)>k))seen.set(r,k)}
+    const refs=[...seen].sort((a,b)=>a[1]-b[1]).slice(0,4).map(x=>x[0]);
+    rs.textContent='';if(!refs.length){rs.remove();return}
+    for(const r of refs){const t=document.createElement('button');t.type='button';t.className='pv pvt';t.textContent='Take '+prettyRef(r);
+      t.onclick=()=>{map.closePopup();addRoad({ref:r,label:prettyRef(r)})};rs.append(t)}
+    pop.update();
+  }).catch(()=>rs.remove());
+});
 
 /* network */
 async function search(q){
@@ -365,11 +380,13 @@ async function search(q){
     return j.map(x=>({lat:+x.lat,lon:+x.lon,label:x.display_name.split(',').slice(0,3).join(',')}))}
 }
 async function osrm(pts,full){
-  const c=pts.map(p=>(+p.lon).toFixed(6)+','+(+p.lat).toFixed(6)).join(';');
-  const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${c}?overview=full&geometries=geojson${full?'&steps=true&annotations=duration':''}`);
-  if(!r.ok)throw new Error('The routing server is busy. Try again in a moment.');
-  const j=await r.json();if(j.code!=='Ok'||!j.routes||!j.routes.length)throw new Error('No driving route found between those places.');
-  return j.routes[0];
+  const c=pts.map(p=>(+p.lon).toFixed(6)+','+(+p.lat).toFixed(6)).join(';'),hasB=pts.some(p=>p.b!=null);
+  const url=b=>`https://router.project-osrm.org/route/v1/driving/${c}?overview=full&geometries=geojson${full?'&steps=true&annotations=duration':''}${b?'&continue_straight=true&bearings='+pts.map(p=>p.b!=null?Math.round(p.b)%360+',90':'').join(';'):''}`;
+  for(const b of hasB?[true,false]:[false]){
+    const r=await fetch(url(b));if(!r.ok&&!(b&&r.status===400))throw new Error('The routing server is busy. Try again in a moment.');
+    const j=await r.json().catch(()=>({}));if(j.code==='Ok'&&j.routes&&j.routes.length)return j.routes[0];
+  }
+  throw new Error('No driving route found between those places.');
 }
 /* on-device cache: each route section is kept 30 days, so repeat trips load instantly */
 const DAY=864e5,TTL=30*DAY;
@@ -400,10 +417,10 @@ function locate(){return new Promise((ok,no)=>{if(!navigator.geolocation)return 
 /* inputs */
 function save(k){const p=S[k];LS.set(k,p&&p.label==='My location'?{me:1}:p)}
 function choose(k,p){S[k]=p;$('#'+k).value=p.label;save(k);if(S.from&&S.to)go();else if(k==='from')$('#to').focus()}
-function wireAuto(inp,ul,onPick,onEdit,onEnter){
+function wireAuto(inp,ul,onPick,onEdit,onEnter,finder=search){
   let tm,res=[];
   inp.addEventListener('input',()=>{onEdit();clearTimeout(tm);const q=inp.value.trim();if(q.length<3){ul.hidden=true;return}
-    tm=setTimeout(async()=>{try{const r=await search(q);if(inp.value.trim()!==q)return;res=r;ul.innerHTML=res.map((x,i)=>`<li><button type="button" data-i="${i}">${esc(x.label)}</button></li>`).join('');ul.hidden=!res.length}catch(e){}},300)});
+    tm=setTimeout(async()=>{try{const r=await finder(q);if(inp.value.trim()!==q)return;res=r;ul.innerHTML=res.map((x,i)=>`<li><button type="button" data-i="${i}">${esc(x.label)}</button></li>`).join('');ul.hidden=!res.length}catch(e){}},300)});
   ul.addEventListener('mousedown',e=>e.preventDefault());
   ul.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;ul.hidden=true;onPick(res[+b.dataset.i])});
   inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(!ul.hidden&&res[0]){ul.hidden=true;onPick(res[0])}else onEnter()}});
@@ -414,28 +431,78 @@ wireField('from');wireField('to');
 
 /* stops to route through */
 const okVias=()=>S.vias.filter(v=>v.lat!=null);
-function saveVias(){LS.set('vias',okVias().map(({lat,lon,label})=>({lat,lon,label})))}
+function saveVias(){LS.set('vias',okVias().map(({lat,lon,label,spec,pts})=>({lat,lon,label,spec,pts})))}
+const H=(a,b)=>hav(a.lat,a.lon,b.lat,b.lon);
+const ends=v=>v.pts?[v.pts[0],v.pts[v.pts.length-1]]:[v,v];
+const wps=list=>list.flatMap(v=>v.pts||[v]);
+const gpts=list=>list.flatMap(v=>v.pts?(v.pts.length>2?v.pts.slice(1,-1):[v]):[v]).slice(0,9);
 function insertVia(v){
   const A=S.from&&S.from.lat!=null?S.from:null,B=S.to&&S.to.lat!=null?S.to:null,vs=okVias();
   if(!A||!B){S.vias=[...vs,v];return}
-  const pts=[A,...vs,B];let best=0,bc=Infinity;
-  for(let i=0;i<pts.length-1;i++){const a=pts[i],b=pts[i+1],c=hav(a.lat,a.lon,v.lat,v.lon)+hav(v.lat,v.lon,b.lat,b.lon)-hav(a.lat,a.lon,b.lat,b.lon);if(c<bc){bc=c;best=i}}
+  const P=[A,...vs,B];let best=0,bc=Infinity;
+  for(let i=0;i<P.length-1;i++){const a=ends(P[i])[1],b=ends(P[i+1])[0],c=H(a,v)+H(v,b)-H(a,b);if(c<bc){bc=c;best=i}}
   vs.splice(best,0,v);S.vias=vs;
+}
+
+/* roads by number: I-84, US 6, CT 8, Route 8 */
+const STATES=new Set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split(' '));
+function parseRoad(q){
+  q=String(q).trim().toUpperCase().replace(/\./g,'').replace(/^TAKE\s+/,'').replace(/\s*\(ROAD\)$/,'');let m;
+  if((m=q.match(/^(?:I|INTERSTATE)[\s-]*(\d{1,3})$/)))return{ref:'I '+m[1],label:'I-'+m[1]};
+  if((m=q.match(/^(?:US|U S)[\s-]*(\d{1,3}[A-Z]?)$/)))return{ref:'US '+m[1],label:'US-'+m[1]};
+  if((m=q.match(/^([A-Z]{2})[\s-]*(\d{1,4}[A-Z]?)$/))&&STATES.has(m[1]))return{ref:m[1]+' '+m[2],label:m[1]+'-'+m[2]};
+  if((m=q.match(/^(?:ROUTE|RT|RTE|HWY|HIGHWAY|SR|STATE ROUTE)[\s-]*(\d{1,4}[A-Z]?)$/))||(m=q.match(/^(\d{1,4}[A-Z]?)$/)))return{num:m[1],label:'Route '+m[1]};
+  return null;
+}
+const brg=(a,b)=>{const y=Math.sin((b.lon-a.lon)*RAD)*Math.cos(b.lat*RAD),x=Math.cos(a.lat*RAD)*Math.sin(b.lat*RAD)-Math.sin(a.lat*RAD)*Math.cos(b.lat*RAD)*Math.cos((b.lon-a.lon)*RAD);return (Math.atan2(y,x)/RAD+360)%360};
+async function resolveRoad(spec){
+  const A=S.from,B=S.to;if(!A||!B||A.lat==null||B.lat==null)throw new Error('Set a start and destination first.');
+  const vs=okVias(),P=[A,...vs,B];let s=90,w=180,n=-90,e=-180;
+  for(const p of P.flatMap(ends)){s=Math.min(s,p.lat);n=Math.max(n,p.lat);w=Math.min(w,p.lon);e=Math.max(e,p.lon)}
+  const pad=Math.min(1.5,Math.max(0.4,(n-s+e-w)/6)),bb=[s-pad,w-pad,n+pad,e+pad].map(x=>x.toFixed(3)).join(',');
+  const pat=spec.ref?spec.ref.replace(' ','[ -]?'):'[A-Z]{1,2}[ -]?'+spec.num;
+  const j=await overpass(`[out:json][timeout:45];way[highway~"^(motorway|trunk|primary|secondary|tertiary)$"][ref~"(^|;) *${pat} *(;|$)",i](${bb});out geom qt;`,0);
+  const rx=new RegExp('^'+pat+'$','i'),groups=new Map();
+  for(const wy of j.elements||[]){if(!wy.geometry||!wy.tags)continue;const tok=wy.tags.ref.split(';').map(x=>x.trim()).find(x=>rx.test(x));if(!tok)continue;
+    const k=tok.toUpperCase().replace(/[ -]+/,' ');let g=groups.get(k);if(!g)groups.set(k,g=[]);for(const q of wy.geometry)if(q)g.push(q)}
+  if(!groups.size)throw new Error(`Couldn’t find ${spec.label} anywhere near this trip.`);
+  const [key,nodes]=[...groups].sort((a,b)=>b[1].length-a[1].length)[0],label=prettyRef(key);
+  const near=t=>{let b=null,bd=Infinity;for(const q of nodes){const d=H(t,q);if(d<bd){bd=d;b=q}}return b};
+  let best=null;
+  for(let i=0;i<P.length-1;i++){const a=ends(P[i])[1],b=ends(P[i+1])[0],en=near(a),ex=near(b),c=H(a,en)+H(en,ex)+H(ex,b)-H(a,b);if(!best||c<best.c)best={i,en,ex,c}}
+  const {en,ex}=best,dEX=H(en,ex);
+  if(dEX<3000)throw new Error(`${label} doesn’t run the way you’re going, so it wasn’t added.`);
+  const kx=111320*Math.cos(en.lat*RAD),ky=110574,X=q=>({x:(q.lon-en.lon)*kx,y:(q.lat-en.lat)*ky}),E=X(ex),L2=E.x*E.x+E.y*E.y,L=Math.sqrt(L2);
+  const pr=nodes.map(q=>{const v=X(q);return{q,t:(v.x*E.x+v.y*E.y)/L2,d:Math.abs(v.x*E.y-v.y*E.x)/L}});
+  const k=Math.min(6,Math.max(1,Math.round(dEX/60000))),pts=[en];
+  for(let m=1;m<=k;m++){const tt=m/(k+1);let b=null;for(const q of pr)if(Math.abs(q.t-tt)<0.03&&(!b||q.d<b.d))b=q;if(b)pts.push(b.q)}
+  pts.push(ex);
+  const rp=pts.map((q,i)=>({lat:+q.lat.toFixed(6),lon:+q.lon.toFixed(6),b:Math.round(brg(pts[Math.max(0,i-1)],pts[Math.min(pts.length-1,i+1)]))}));
+  const mid=rp[Math.floor(rp.length/2)],v={spec,label,lat:mid.lat,lon:mid.lon,pts:rp};
+  vs.splice(best.i,0,v);S.vias=vs;return v;
+}
+const roadFinder=async q=>{const r=parseRoad(q),rest=await search(q).catch(()=>[]);return r?[{road:r,label:'Take '+r.label+' (road)'},...rest]:rest};
+async function addRoad(spec){
+  status('Finding '+spec.label+'…');
+  try{const keep=S.vias;S.vias=okVias().filter(v=>!(v.pts&&v.label===spec.label));try{await resolveRoad(spec)}catch(e){S.vias=keep;throw e}status('');afterVias()}
+  catch(e){status(e.message,true)}
 }
 function afterVias(){saveVias();renderVias();if(S.M||(S.from&&S.to))go()}
 function removeVia(v){const i=S.vias.indexOf(v);if(i>=0)S.vias.splice(i,1);afterVias()}
 function renderVias(){
   const box=$('#vias');box.hidden=!S.vias.length;$('#swap').style.gridRow=S.vias.length?'1/4':'';
-  box.innerHTML=S.vias.map((v,i)=>`<div class="fld"><span class="dot v"></span><input data-vi="${i}" value="${esc(v.label||'')}" placeholder="Town or place to route through" aria-label="Stop ${i+1}" enterkeyhint="go"><button type="button" class="vx" data-rm="${i}" aria-label="Remove this stop">×</button><ul class="sugg" hidden></ul></div>`).join('');
+  box.innerHTML=S.vias.map((v,i)=>`<div class="fld"><span class="dot v"></span><input data-vi="${i}" value="${esc(v.label||'')}" placeholder="Town, place or road (like I-84)" aria-label="Stop ${i+1}" enterkeyhint="go"><button type="button" class="vx" data-rm="${i}" aria-label="Remove this stop">×</button><ul class="sugg" hidden></ul></div>`).join('');
   box.querySelectorAll('input').forEach(inp=>{const v=S.vias[+inp.dataset.vi];
-    wireAuto(inp,inp.parentNode.querySelector('.sugg'),p=>{const i=S.vias.indexOf(v);if(i>=0)S.vias.splice(i,1);insertVia({lat:p.lat,lon:p.lon,label:p.label});afterVias()},()=>{v.lat=null},()=>go());
+    wireAuto(inp,inp.parentNode.querySelector('.sugg'),p=>{const i=S.vias.indexOf(v);if(i>=0)S.vias.splice(i,1);
+      if(p.road){S.vias.splice(Math.max(0,i),0,{label:p.road.label,spec:p.road,lat:null});renderVias();if(S.from&&S.to&&S.from.lat!=null&&S.to.lat!=null){S.vias=S.vias.filter(x=>x.spec!==p.road);addRoad(p.road)}else go();return}
+      insertVia({lat:p.lat,lon:p.lon,label:p.label});afterVias()},()=>{v.lat=null;v.pts=null;v.spec=null},()=>go(),roadFinder);
     inp.addEventListener('blur',()=>setTimeout(()=>{if(inp.isConnected&&document.activeElement!==inp&&!inp.value.trim()&&v.lat==null&&S.vias.includes(v)){S.vias.splice(S.vias.indexOf(v),1);saveVias();renderVias()}},250))});
 }
 $('#vias').addEventListener('click',e=>{const b=e.target.closest('[data-rm]');if(b)removeVia(S.vias[+b.dataset.rm])});
 $('#addVia').addEventListener('click',()=>{if(S.vias.length>=8)return status('That’s the most stops this can route through.',true);S.vias.push({label:'',lat:null});renderVias();const ins=$$('#vias input');ins[ins.length-1].focus()});
 $('#form').addEventListener('submit',e=>{e.preventDefault();go()});
 $('#locBtn').addEventListener('click',()=>{status('Finding you…');locate().then(p=>{status('');choose('from',{...p,label:'My location'})}).catch(e=>status(e.message,true))});
-$('#swap').addEventListener('click',()=>{const a=S.from,b=S.to,va=$('#from').value,vb=$('#to').value;S.from=b;S.to=a;$('#from').value=vb;$('#to').value=va;save('from');save('to');S.vias=okVias().reverse();saveVias();renderVias();if(S.from&&S.to)go()});
+$('#swap').addEventListener('click',()=>{const a=S.from,b=S.to,va=$('#from').value,vb=$('#to').value;S.from=b;S.to=a;$('#from').value=vb;$('#to').value=va;save('from');save('to');S.vias=okVias().reverse().map(v=>v.pts?{...v,pts:v.pts.slice().reverse().map(q=>({...q,b:(q.b+180)%360}))}:v);saveVias();renderVias();if(S.from&&S.to)go()});
 $('#example').addEventListener('click',()=>{S.from=S.to=null;S.vias=[];saveVias();renderVias();$('#from').value='Hartford, CT';$('#to').value='Portland, ME';go()});
 $('#units').addEventListener('click',()=>{S.units=S.units==='mi'?'km':'mi';LS.set('units',S.units);$('#units').textContent=S.units;$('#radU').textContent=S.units;
   if(S.M&&radM()>S.placesR)morePlaces();renderAll()});
@@ -456,11 +523,15 @@ async function go(){
       save(k);
     }
     const vin=$$('#vias input');
-    for(let i=0;i<S.vias.length;i++){const v=S.vias[i];if(v.lat!=null)continue;const q=((vin[i]&&vin[i].value)||'').trim();if(!q)continue;
+    const roads=[];
+    for(let i=0;i<S.vias.length;i++){const v=S.vias[i];if(v.lat!=null)continue;const q=((vin[i]&&vin[i].value)||'').trim();
+      const rd=v.spec||parseRoad(q);if(rd){roads.push(rd);continue}if(!q)continue;
       const r=await search(q);if(!r.length)throw new Error('Couldn’t find “'+q+'”.');Object.assign(v,{lat:r[0].lat,lon:r[0].lon,label:r[0].label});if(vin[i])vin[i].value=r[0].label}
-    saveVias();const vs=okVias();
-    const r=await osrm([S.from,...vs,S.to],true);if(gen!==S.gen)return;
-    const M=model(r);let acc=0;vs.forEach((v,i)=>{acc+=r.legs[i].distance;v.s=Math.min(M.len,acc*M.len/(r.distance||1))});
+    S.vias=okVias();for(const rd of roads){status('Finding '+rd.label+'…');await resolveRoad(rd)}
+    saveVias();renderVias();const vs=okVias();
+    const r=await osrm([S.from,...wps(vs),S.to],true);if(gen!==S.gen)return;
+    const M=model(r),cum=[0];r.legs.forEach((l,i)=>cum.push(cum[i]+l.distance));let k=1;
+    vs.forEach(v=>{v.s=Math.min(M.len,cum[k]*M.len/(r.distance||1));k+=v.pts?v.pts.length:1});
     Object.assign(S,{M,items:[],secs:sections(M),res:[],fail:[],ld:null,pendingPlaces:false,placesR:0,det:null});S.picks.clear();layers.detour.clearLayers();
     status('');drawRoute();renderAll();
     loadSections(gen,'all');
@@ -474,6 +545,14 @@ function drawRoute(){
   L.circleMarker(ll[0],{radius:8,color:'#0a6b4b',weight:4,fillColor:'#fff',fillOpacity:1,bubblingMouseEvents:false}).bindTooltip('Start').addTo(layers.route);
   L.circleMarker(ll[ll.length-1],{radius:9,color:'#fff',weight:3,fillColor:'#ee6418',fillOpacity:1,bubblingMouseEvents:false}).bindTooltip(short(S.to.label)).addTo(layers.route);
   for(const v of okVias()){
+    if(v.pts){
+      for(const q of v.pts)L.circleMarker([q.lat,q.lon],{radius:4,color:'#fff',weight:2,fillColor:'#1f4fa8',fillOpacity:1,interactive:false}).addTo(layers.route);
+      const rm=L.marker([v.lat,v.lon],{keyboard:false,title:'Taking '+v.label,icon:L.divIcon({className:'',html:'<div class="vpin"></div>',iconSize:[22,22],iconAnchor:[11,11]})}).addTo(layers.route);
+      rm.bindTooltip(v.label,{permanent:true,direction:'right',offset:[10,0],className:'tt tr'});
+      rm.bindPopup(()=>{const d=document.createElement('div');d.innerHTML=`<span class="pvh">Taking ${esc(v.label)}</span>`;const b=document.createElement('button');b.type='button';b.className='pv';b.textContent='Stop taking '+v.label;
+        b.onclick=()=>{map.closePopup();removeVia(v)};d.append(b);return d},{closeButton:false});
+      continue;
+    }
     const mk=L.marker([v.lat,v.lon],{draggable:true,autoPan:true,keyboard:false,title:short(v.label)+' (drag to move)',icon:L.divIcon({className:'',html:'<div class="vpin"></div>',iconSize:[22,22],iconAnchor:[11,11]})}).addTo(layers.route);
     mk.on('dragend',()=>{const p=mk.getLatLng(),i=S.vias.indexOf(v);if(i>=0)S.vias.splice(i,1);const nv={lat:p.lat,lon:p.lng,label:'Selected point'};insertVia(nv);afterVias();
       revLabel(p.lat,p.lng).then(l=>{nv.label=l;saveVias();renderVias();renderSum();renderList()})});
@@ -524,8 +603,8 @@ function renderSum(){
   const vs=okVias(),st=[];
   if(S.ld)st.push(`<i></i>${S.ld.mode==='places'?'Finding more towns':'Finding towns, exits and crossings'}… ${S.ld.done} of ${S.ld.total} sections`);
   else if(S.fail.length)st.push(`${S.fail.length} of ${S.secs.length} sections didn’t load. <a href="#" data-retry>Retry</a>`);
-  const gm=`https://www.google.com/maps/dir/?api=1${S.from.label==='My location'?'':'&origin='+ll(S.from)}&destination=${ll(S.to)}&waypoints=${encodeURIComponent(vs.slice(0,9).map(ll).join('|'))}&travelmode=driving`;
-  el.innerHTML=`<div class="trip"><b>${esc(short(S.from.label))} → ${esc(short(S.to.label))}</b>${vs.length?`<span class="vl">via ${esc(vs.map(v=>short(v.label)).join(', '))}</span>`:''}<span>${fmtD(M.len)} · ${fmtT(M.dur)}</span></div>${st.length?`<p class="st">${st.join('<br>')}</p>`:''}<p class="tip">${vs.length?`<a href="${gm}" target="_blank" rel="noopener">Open this route in Google Maps</a> · `:''}Tap the map to route through a spot. Drag a ◆ stop to move it.</p>`;
+  const gm=`https://www.google.com/maps/dir/?api=1${S.from.label==='My location'?'':'&origin='+ll(S.from)}&destination=${ll(S.to)}&waypoints=${encodeURIComponent(gpts(vs).map(ll).join('|'))}&travelmode=driving`;
+  el.innerHTML=`<div class="trip"><b>${esc(short(S.from.label))} → ${esc(short(S.to.label))}</b>${vs.length?`<span class="vl">via ${esc(vs.map(v=>short(v.label)).join(', '))}</span>`:''}<span>${fmtD(M.len)} · ${fmtT(M.dur)}</span></div>${st.length?`<p class="st">${st.join('<br>')}</p>`:''}<p class="tip">${vs.length?`<a href="${gm}" target="_blank" rel="noopener">Open this route in Google Maps</a> · `:''}Tap the map to take a road or route through a spot. Drag a ◆ stop to move it.</p>`;
 }
 $('#sum').addEventListener('click',e=>{const a=e.target.closest('[data-retry]');if(!a)return;e.preventDefault();loadSections(S.gen,S.failMode||'all',S.fail.slice())});
 function renderChips(){const c={},R=radM();for(const it of S.items)if(it.kind==='exit'||it.kind==='hwy'||it.off<=R)c[it.kind]=(c[it.kind]||0)+1;
@@ -551,7 +630,7 @@ function renderList(){
   const start=`<li class="row start"><div class="mile">0<small>${S.units}</small></div><div class="rail"><i></i></div><div class="card plain"><span class="txt"><span class="nm">${esc(short(S.from.label))}</span><span class="meta">Start</span></span></div></li>`;
   const end=`<li class="row end"><div class="mile">${mileNum(M.len)}<small>${S.units}</small></div><div class="rail"><i></i></div><div class="card plain"><span class="txt"><span class="nm">${esc(short(S.to.label))}</span><span class="meta">Destination · ${fmtT(M.dur)}</span></span></div></li>`;
   const rows=v.map(it=>({s:it.s,h:rowHTML(it)}));
-  for(const x of okVias())if(x.s!=null)rows.push({s:x.s,h:`<li class="row via" data-s="${Math.round(x.s)}"><div class="mile">${mileNum(x.s)}<small>${S.units}</small></div><div class="rail"><i></i></div><div class="card plain"><span class="txt"><span class="nm">${esc(short(x.label))}</span><span class="meta">Your stop · the route goes through here</span></span><button type="button" class="vrm" data-rmvia="${S.vias.indexOf(x)}">Remove</button></div></li>`});
+  for(const x of okVias())if(x.s!=null)rows.push({s:x.s,h:`<li class="row via" data-s="${Math.round(x.s)}"><div class="mile">${mileNum(x.s)}<small>${S.units}</small></div><div class="rail"><i></i></div><div class="card plain"><span class="txt"><span class="nm">${esc(short(x.label))}</span><span class="meta">${x.pts?'Your road · the route stays on it from here':'Your stop · the route goes through here'}</span></span><button type="button" class="vrm" data-rmvia="${S.vias.indexOf(x)}">Remove</button></div></li>`});
   rows.sort((a,b)=>a.s-b.s);
   const mid=rows.map(x=>x.h).join('')+(v.length?'':`<li class="empty">${S.ld?'Looking along your route…':'Nothing matches these filters. Try a wider distance or turn on more types.'}</li>`);
   ul.innerHTML=start+mid+end;
@@ -583,7 +662,7 @@ let detTimer,detGen=0;
 function schedDetour(){clearTimeout(detTimer);detTimer=setTimeout(calcDetour,600)}
 async function calcDetour(){
   layers.detour.clearLayers();const p=picked(),g=++detGen;if(!p.length||!S.M){S.det=null;renderBar();return}
-  try{const r=await osrm([S.from,...stops().slice(0,24),S.to],false);if(g!==detGen)return;
+  try{const r=await osrm([S.from,...wps(stops()).slice(0,24),S.to],false);if(g!==detGen)return;
     S.det={dt:r.duration-S.M.dur,dd:r.distance-S.M.len};
     L.geoJSON(r.geometry,{style:{color:'#ee6418',weight:5,opacity:.9,dashArray:'8 9'}}).addTo(layers.detour);
   }catch(e){if(g===detGen)S.det=null}
@@ -595,9 +674,9 @@ const ll=x=>(+x.lat).toFixed(6)+','+(+x.lon).toFixed(6);
 function openSheet(){
   const p=picked();if(!p.length)return;const f=p[0],ext='target="_blank" rel="noopener"';
   const g1=`https://www.google.com/maps/dir/?api=1&destination=${ll(f)}&travelmode=driving`,a1=`https://maps.apple.com/?daddr=${ll(f)}&dirflg=d`,w1=`https://waze.com/ul?ll=${ll(f)}&navigate=yes`;
-  const sp=stops(),nv=sp.length-p.length,g2=`https://www.google.com/maps/dir/?api=1&destination=${ll(S.to)}&waypoints=${encodeURIComponent(sp.slice(0,9).map(ll).join('|'))}&travelmode=driving`;
+  const sp=stops(),nv=sp.length-p.length,g2=`https://www.google.com/maps/dir/?api=1&destination=${ll(S.to)}&waypoints=${encodeURIComponent(gpts(sp).map(ll).join('|'))}&travelmode=driving`;
   $('#sheetBody').innerHTML=`<h2 id="shT">Turn off at ${esc(title(f))}</h2><p>Navigate straight to ${p.length>1?'your first turnoff':'it'} from where you are now.</p><div class="btns"><a href="${g1}" ${ext}>Google Maps</a><a href="${a1}" ${ext}>Apple Maps</a><a href="${w1}" ${ext}>Waze</a></div>
-  <h2>Stop ${p.length>1?'at each':'there'}, then on to ${esc(short(S.to.label))}</h2><p>${sp.length>9?'Google Maps takes 9 stops, so the first 9 are sent.':'Keeps your destination and routes through '+(p.length>1?'all '+p.length+' turnoffs in order':'this turnoff on the way')+(nv?', plus your '+(nv>1?nv+' route stops.':'route stop.'):'.')}</p><div class="btns"><a href="${g2}" ${ext}>Google Maps</a></div>`;
+  <h2>Stop ${p.length>1?'at each':'there'}, then on to ${esc(short(S.to.label))}</h2><p>${wps(sp).length>9?'Google Maps takes 9 stops, so the first 9 are sent.':'Keeps your destination and routes through '+(p.length>1?'all '+p.length+' turnoffs in order':'this turnoff on the way')+(nv?', plus your '+(nv>1?nv+' route stops.':'route stop.'):'.')}</p><div class="btns"><a href="${g2}" ${ext}>Google Maps</a></div>`;
   $('#sheet').hidden=false;$('#bar').hidden=true;$('#sheetClose').focus();
 }
 function closeSheet(){$('#sheet').hidden=true;renderBar()}
