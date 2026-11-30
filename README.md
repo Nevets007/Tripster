@@ -7,6 +7,7 @@ The app itself is called **Turnoff**. A mobile-friendly trip planner that lists 
 
 - **Plan** — enter a start (or use your location) and a destination; the route draws on the map with every way off the road listed by mile marker.
 - **Filter** — toggle cities, towns, villages, hamlets, exits and highways; limit towns to 1, 3, 5 or 10 miles from the route; search by name or road number.
+- **Choose the route** — add stops to route through (type a town, or tap the map and choose *Route through here*). Drag a ◆ stop on the map to reshape the route; remove it with ×. Stops are kept for next time and included when you hand off to Google Maps.
 - **Pick turnoffs** — tap any number; each is highlighted on the map and the bottom bar shows the added time and distance.
 - **Navigate** — send the first turnoff to Google Maps, Apple Maps or Waze, or send all of them (up to 9) to Google Maps as stops.
 - **Drive** — follow your position live; a banner shows the next turnoff and distance, with spoken warnings at ~2 mi and ½ mi.
@@ -27,4 +28,4 @@ All free, no API keys:
 - Routing: [OSRM](https://project-osrm.org/)
 - Address search: [Photon](https://photon.komoot.io/)
 
-Long trips can take 10–30 seconds to load every town and exit. Live mode only runs while the page is open on screen.
+Long routes are split into sections that load in parallel, nearest first, so the list starts filling in within seconds. Each section is cached on the device for 30 days, so a repeat trip opens instantly. Live mode only runs while the page is open on screen.
